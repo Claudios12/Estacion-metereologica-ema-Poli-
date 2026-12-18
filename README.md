@@ -3,15 +3,47 @@
 El clima del campus del Politécnico Grancolombiano, en español y en lenguaje sencillo: temperatura actual, pronóstico por tramos del día y recomendaciones de qué llevar. Además, **guarda automáticamente un histórico** de las lecturas de la estación para análisis.
 
 - La página lee los datos de la estación `POLITECNICO_CONSOLA1` (Davis WeatherLink).
-- Un servidor Node.js sin dependencias actúa de intermediario, guarda el histórico en SQLite y lo exporta en CSV o JSON.
+- Un servidor Node.js actúa de intermediario y guarda el histórico en **PostgreSQL** (base principal) con **SQLite** como respaldo local; lo exporta en CSV o JSON. Sin PostgreSQL configurado funciona solo con SQLite, sin instalar nada.
 - Los términos del proyecto (lectura, tramo, estación sin reportar…) están definidos en [GLOSSARY.md](GLOSSARY.md).
+
+## Documentación
+
+| Documento | Para quién | Contenido |
+|---|---|---|
+| Este README | Todos | Qué es, cómo arrancarlo, configuración, accesos, rutas y cómo descargar el histórico |
+| [docs/DESPLIEGUE.md](docs/DESPLIEGUE.md) | Quien instala | Manual paso a paso para instalarlo en otro equipo (Windows, servicio, Linux, Docker), trasladar los datos y comprobar que quedó funcionando |
+| [docs/OPERACION.md](docs/OPERACION.md) | Administrador técnico | HTTPS, accesos, PostgreSQL, respaldos, monitoreo, eventos del log y qué hacer cuando algo falla |
+| [docs/BASE_DE_DATOS.md](docs/BASE_DE_DATOS.md) | Analista, desarrollador | Esquema y diccionario de datos, unidades, cómo se guarda y sincroniza, consultas SQL de ejemplo y cómo cambiar el esquema |
+| [docs/CODIGO.md](docs/CODIGO.md) | Desarrollador | Arquitectura, arranque, recorrido de una petición, referencia de cada función y cómo extender el código |
+| [GLOSSARY.md](GLOSSARY.md) | Todos | Vocabulario del proyecto |
 
 ## Requisitos
 
 - **Node.js 22.13 o superior** (usa `node:sqlite`, integrado). Con una versión anterior el servidor se niega a arrancar y lo explica en el log.
-- Salida a Internet hacia `www.weatherlink.com` (HTTPS).
+- Salida a Internet hacia `www.weatherlink.com` (HTTPS) y, si se usa el relleno con la API v2, hacia `api.weatherlink.com`.
 
 > Con `nvm`, el archivo `.nvmrc` indica la versión recomendada: `nvm use`.
+
+## PostgreSQL (base principal) y SQLite (respaldo)
+
+Con `DATABASE_URL` en `.env`, PostgreSQL es la base principal: el histórico, el resumen y las descargas salen de ahí. SQLite (`data/poli-clima.db`) queda como **respaldo local**:
+
+- **Cada lectura se guarda en las dos.**
+- **Si PostgreSQL no responde** (apagado, red caída), el servidor sigue guardando y mostrando el histórico desde SQLite, y reintenta conectarse cada minuto (`PG_RETRY_MS`).
+- **Cuando PostgreSQL vuelve**, se le copia automáticamente todo lo que se guardó mientras estuvo caído. La primera vez que se conecta, recibe también todo el histórico anterior de SQLite.
+- Las respuestas del histórico llevan la cabecera `X-Fuente-Datos: postgresql` o `sqlite`, y `/api/status` informa cuál está en uso (`database.principal`) y si PostgreSQL está sano.
+
+Puesta en marcha (una vez):
+
+1. `npm install` (instala el controlador `pg`; es la única dependencia y solo se usa si hay `DATABASE_URL`). **`iniciar.cmd` y `npm start` lo hacen solos** la primera vez y lo omiten si ya está instalado.
+2. Crear en PostgreSQL una base y un **usuario propio de la aplicación** (no el superusuario `postgres`):
+   ```sql
+   CREATE ROLE poli_clima LOGIN PASSWORD 'una-clave-larga';
+   CREATE DATABASE policlima OWNER poli_clima ENCODING 'UTF8';
+   ```
+3. En `.env`: `DATABASE_URL=postgresql://poli_clima:una-clave-larga@localhost:5432/policlima`. Las tablas y la vista `v_lecturas_bogota` se crean solas al arrancar.
+
+Si falta `npm install`, el servidor no arranca y lo dice (el lanzador también). Sin `DATABASE_URL`, todo funciona como antes, solo con SQLite y sin instalar nada.
 
 ## Arrancar
 
@@ -40,7 +72,11 @@ Todo es opcional y se define con variables de entorno o en `.env`. **Si un valor
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | Dónde escucha |
 | `STATION_ID` | la estación del Politécnico | Identificador de 32 caracteres de la estación en WeatherLink |
 | `COLLECT_INTERVAL_MS` | `300000` (5 min) | Cada cuánto se guarda una lectura (mínimo 1 min) |
-| `DB_FILE` | `data/poli-clima.db` | Archivo de la base de datos |
+| `DATABASE_URL` | (sin definir = solo SQLite) | PostgreSQL como base principal: `postgresql://usuario:clave@servidor:5432/base` |
+| `PG_RETRY_MS` | `60000` | Cada cuánto reintentar la conexión si PostgreSQL no responde |
+| `WEATHERLINK_API_KEY` / `WEATHERLINK_API_SECRET` | (sin definir = sin relleno) | Credenciales de la API oficial v2: rellenan huecos del histórico desde el archivo de la estación. Nunca se suben al repositorio |
+| `WEATHERLINK_API_MAX_PER_HOUR` / `WEATHERLINK_BACKFILL_DAYS` | `120` / `30` | Tope propio de llamadas por hora y días que se revisan |
+| `DB_FILE` | `data/poli-clima.db` | Archivo SQLite (respaldo local; base única si no hay PostgreSQL) |
 | `DB_ENABLED` | `true` | `false` desactiva histórico y recolector |
 | `TRUST_PROXY` | `false` | `true` **solo** si hay un proxy inverso delante (ver operación) |
 | `LOG_FILE` | (consola) | Además de la consola, escribe los logs en un archivo |
@@ -81,13 +117,13 @@ Cómo funciona el acceso:
 
 | Ruta | Quién | Qué entrega |
 |---|---|---|
-| `GET /` | Comunidad | La página |
+| `GET /` (también `/index.html`) | Comunidad | La página |
 | `GET /api/weather` | Comunidad | Lectura actual y pronóstico del día (JSON de WeatherLink, validado). Memoria de 60 s; si WeatherLink falla, sirve el último dato bueno hasta 30 min (`X-Cache: STALE`) y luego responde 502 |
 | `GET /healthz` | Comunidad (monitoreo) | `{"status":"ok"}` si el proceso vive. Sin límite de tasas ni clave, para que el monitoreo y los balanceadores no se bloqueen |
 | `GET /api/sesion`, `/api/acceso`, `/api/salir` | La página | Saber si hay sesión (público, siempre 200), iniciarla y cerrarla. Las dos últimas solo aceptan peticiones que la propia página marca (`X-Requested-With`) |
 | `GET /api/historico` | Analista, administrador | Histórico guardado, en CSV (para Excel) o JSON |
 | `GET /api/historico/resumen` | Analista, administrador | Cuántas lecturas y pronósticos hay, primera y última |
-| `GET /api/status` | Administrador | Salud: `ok`, `degraded` (estación sin reportar o WeatherLink fallando con dato guardado), `down` (503, sin ningún dato), antigüedad del dato, errores y uso de la base |
+| `GET /api/status` | Administrador | Salud: `ok`, `degraded` (estación sin reportar, WeatherLink fallando con dato guardado, PostgreSQL caído o sensores sin dato), `down` (503, sin ningún dato), antigüedad del dato, errores y uso de la base |
 
 Solo se aceptan `GET` y `HEAD`; cualquier otro método recibe 405. Límite por IP: 30 solicitudes por minuto a la API y 120 en total (429 con `Retry-After`).
 
@@ -101,13 +137,13 @@ Solo se aceptan `GET` y `HEAD`; cualquier otro método recibe 405. Límite por I
 |---|---|---|
 | `tipo` | `lecturas` (por defecto) · `pronosticos` | Los pronósticos se guardan por versiones: sirven para comparar lo pronosticado con lo ocurrido |
 | `desde`, `hasta` | `AAAA-MM-DD` | Días de **Bogotá**. Por defecto, hoy. Máximo 31 días por consulta |
-| `formato` | `csv` (por defecto) · `json` | El CSV lleva BOM UTF-8: Excel muestra bien las tildes |
+| `formato` | `csv` (por defecto) · `json` | El CSV lleva BOM UTF-8: Excel muestra bien las tildes. El JSON de lecturas incluye además `fuente` (`embebible` o `api_v2`) |
 
-Requiere identificarse como analista o administrador. El histórico **empieza el día en que se activó el recolector**; WeatherLink solo entrega el momento actual, no datos pasados.
+Requiere identificarse como analista o administrador. El histórico **empieza el día en que se activó el recolector**: la página embebible de WeatherLink solo entrega el momento actual. Si se configuran `WEATHERLINK_API_KEY` y `WEATHERLINK_API_SECRET`, el **relleno** recupera además, del archivo de la estación (registros cada 15 min), las lecturas que faltan en los últimos `WEATHERLINK_BACKFILL_DAYS` días (30 por defecto), incluidos días anteriores al recolector; ver [docs/OPERACION.md](docs/OPERACION.md), sección 3d.
 
 ### Analizarlo
 
-- **Desde la propia página:** la sección **Analistas** (enlace en el encabezado) pide iniciar sesión y luego muestra cuántas lecturas hay, una gráfica de las últimas 24 horas, las últimas lecturas y botones para descargar el CSV.
+- **Desde la propia página:** el botón **Iniciar sesión** (esquina superior derecha) da acceso al histórico: cuántas lecturas hay, una gráfica de las últimas 24 horas (la línea se corta tras más de 10 minutos sin temperatura, o 15 entre datos recuperados del archivo; una leyenda lo explica), las últimas lecturas y botones para descargar el CSV.
 - **Excel:** Datos → *Obtener datos → Desde la web* y pegue la URL del CSV; cuando pida credenciales, elija **Básica** con el usuario y la contraseña del analista. **Power BI:** *Obtener datos → Web*, igual.
 - **Python:**
   ```python
@@ -116,7 +152,7 @@ Requiere identificarse como analista o administrador. El histórico **empieza el
   r = requests.get(url, auth=("analista", "<contraseña>"))
   df = pd.read_csv(io.StringIO(r.content.decode("utf-8-sig")), parse_dates=["hora_bogota"])
   ```
-- **SQL directo:** quien tenga acceso al servidor puede abrir `data/poli-clima.db` (solo lectura) y consultar la vista `v_lecturas_bogota`, con hora de Bogotá y viento en km/h. Tablas: `lecturas`, `pronosticos`.
+- **SQL directo:** en PostgreSQL (base `policlima`) o en el respaldo `data/poli-clima.db`, consulte la vista `v_lecturas_bogota`, con hora de Bogotá y viento en km/h. Tablas: `lecturas`, `pronosticos`. Diccionario de datos y consultas de ejemplo en [docs/BASE_DE_DATOS.md](docs/BASE_DE_DATOS.md). Para Power BI o Excel conviene conectarse a PostgreSQL con un usuario de **solo lectura**.
 
 ## Pruebas
 
@@ -124,13 +160,14 @@ Requiere identificarse como analista o administrador. El histórico **empieza el
 npm test
 ```
 
-Se ejecutan con el ejecutor integrado de Node (`node --test`), sin dependencias. Arrancan `server.mjs` como caja negra contra un WeatherLink falso en localhost y verifican lo que ve un cliente o un operador: datos, errores, límites, estado, histórico, quién puede ver qué y validación de la configuración. Una de las pruebas espera 10 s a que expire la memoria; el conjunto completo tarda unos 18 s (151 pruebas).
+Se ejecutan con el ejecutor integrado de Node (`node --test`), sin dependencias. Arrancan `server.mjs` como caja negra contra un WeatherLink falso en localhost y verifican lo que ve un cliente o un operador: datos, errores, límites, estado, histórico, quién puede ver qué y validación de la configuración. Una de las pruebas espera 10 s a que expire la memoria; el conjunto completo tarda unos 18 s (163 pruebas). Las de PostgreSQL usan la base de prueba `policlima_test` (o `TEST_DATABASE_URL`) y se omiten si no hay PostgreSQL.
 
 ## Limitaciones conocidas
 
 - Depende de la nube de WeatherLink y de que la estación esté encendida y conectada. Si lleva más de 30 min sin reportar, la página lo advierte.
-- Usa el endpoint de la página pública embebible de la estación. Para un uso formal conviene migrar a la API oficial WeatherLink v2 (clave y secreto, límites de consulta); con una suscripción Pro también permitiría recuperar datos pasados.
+- Si la estación reporta pero algunos sensores exteriores llegan vacíos (lectura parcial), la página dice cuáles no reportan y desde cuándo y, si falta la temperatura, muestra la última medida en lugar de dejarla en blanco. El log registra `station_sensors_missing` y, al volver, `station_sensors_ok`.
+- El clima del momento y el pronóstico salen del endpoint de la página pública embebible de la estación. La API oficial WeatherLink v2 (clave y secreto, suscripción Pro) se usa solo, si se configura, para rellenar huecos del histórico; no entrega pronóstico.
 - El pronóstico viene del proveedor de WeatherLink; esta aplicación no genera pronósticos propios.
-- SQLite basta para un servidor y pocos analistas. Si varias personas o sistemas necesitan consultar la base a la vez desde otros equipos, conviene migrar a PostgreSQL.
+- PostgreSQL es la base principal cuando está configurado; SQLite sigue siendo el respaldo local y la base única de las instalaciones sin PostgreSQL.
 - El control de tasas vive en memoria: se reinicia con el servidor.
 - `node:sqlite` aún se marca como experimental en Node; el servidor silencia ese aviso para no romper los logs JSON.

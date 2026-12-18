@@ -91,6 +91,35 @@ dice(`  Usando Node ${versionTexto}${node.exe === process.execPath ? "" : `  (${
 
 const archivoEnv = join(raiz, ".env");
 const textoEnv = existsSync(archivoEnv) ? readFileSync(archivoEnv, "utf8") : "";
+
+// ---------- Dependencias (npm install solo si hace falta) ----------
+// Se instala únicamente si falta alguna dependencia de package.json en node_modules; si ya están, se omite.
+// Sin internet o sin npm no se detiene: sin PostgreSQL (DATABASE_URL) la aplicación no necesita nada instalado.
+function dependenciasFaltantes() {
+  let deps = {};
+  try { deps = JSON.parse(readFileSync(join(raiz, "package.json"), "utf8")).dependencies ?? {}; } catch { return []; }
+  return Object.keys(deps).filter((nombre) => !existsSync(join(raiz, "node_modules", nombre, "package.json")));
+}
+
+const faltan = dependenciasFaltantes();
+if (faltan.length) {
+  dice(`  Instalando dependencias (${faltan.join(", ")}). Solo pasa la primera vez…`);
+  const conLock = existsSync(join(raiz, "package-lock.json"));
+  const r = spawnSync("npm", [conLock ? "ci" : "install", "--omit=dev", "--no-audit", "--no-fund"], {
+    cwd: raiz, stdio: "inherit", shell: true, windowsHide: true
+  });
+  if (r.status === 0 && !dependenciasFaltantes().length) {
+    dice("  Dependencias instaladas.");
+  } else {
+    const usaPostgres = /^\s*DATABASE_URL\s*=\s*\S/m.test(textoEnv) || Boolean(process.env.DATABASE_URL);
+    dice("  No se pudieron instalar las dependencias (¿sin internet o sin npm?).");
+    dice(usaPostgres
+      ? "  PostgreSQL no podrá usarse hasta instalarlas; ejecute  npm install  en esta carpeta cuando tenga conexión."
+      : "  No es grave: sin PostgreSQL la aplicación funciona solo con SQLite.");
+  }
+  dice("");
+}
+
 const args = [...(textoEnv ? ["--env-file=.env"] : []), "server.mjs"];
 
 // Si la persona fijó el puerto a propósito (variable PORT o línea PORT= en .env), se respeta: no se busca otro.
@@ -165,6 +194,10 @@ function arrancar(puerto, intento) {
       dice("");
       if (abrirNavegador) { abrir(url); }
     }
+    if (evento.msg === "pg_unavailable") {
+      dice("  PostgreSQL no responde: se guarda y se muestra desde SQLite, y al volver se le copia lo que faltó.");
+      dice("");
+    }
     if (evento.msg === "auth_not_configured") {
       dice("  El histórico para analistas está CERRADO porque aún no hay contraseña. Para abrirlo, en otra ventana:");
       dice("      npm run crear-clave -- analista");
@@ -172,6 +205,12 @@ function arrancar(puerto, intento) {
       dice("");
     }
     if (evento.msg === "startup_aborted" && /node:sqlite/.test(String(evento.reason))) { nodeSinSqlite = true; }
+    if (evento.msg === "startup_aborted" && /paquete pg/.test(String(evento.reason))) {
+      dice("");
+      dice("  Para usar PostgreSQL falta instalar su controlador. En esta carpeta ejecute una vez:");
+      dice("      npm install");
+      dice("  y vuelva a abrir el lanzador. (O quite DATABASE_URL de .env para usar solo SQLite.)");
+    }
   }
 
   for (const flujo of [hijo.stdout, hijo.stderr]) {

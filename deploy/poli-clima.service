@@ -1,7 +1,8 @@
 # Servicio systemd para Linux.
 #   sudo useradd --system --home /opt/poli-clima --shell /usr/sbin/nologin poli-clima
 #   sudo mkdir -p /opt/poli-clima /var/lib/poli-clima && sudo chown poli-clima: /var/lib/poli-clima
-#   (copiar package.json, server.mjs e index.html a /opt/poli-clima y la configuración a /etc/poli-clima.env)
+#   (copiar package.json, package-lock.json, server.mjs, postgres.mjs, weatherlink-api.mjs, index.html y scripts/ a /opt/poli-clima,
+#    ejecutar allí  npm ci --omit=dev,  y poner la configuración en /etc/poli-clima.env; paso a paso en docs/DESPLIEGUE.md)
 #   sudo cp deploy/poli-clima.service /etc/systemd/system/ && sudo systemctl enable --now poli-clima
 [Unit]
 Description=Poli Clima

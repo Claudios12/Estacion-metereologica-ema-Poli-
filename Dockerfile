@@ -1,8 +1,10 @@
-# Poli Clima — imagen mínima: sin dependencias externas, solo Node.js y dos archivos.
+# Poli Clima — imagen mínima: Node.js, el controlador de PostgreSQL (pg) y los archivos de la aplicación.
 FROM node:24-slim
 
 WORKDIR /app
-COPY package.json server.mjs index.html ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+COPY server.mjs postgres.mjs weatherlink-api.mjs index.html ./
 COPY scripts ./scripts
 
 # La base de datos vive en un volumen para que sobreviva a reinicios y actualizaciones de la imagen.

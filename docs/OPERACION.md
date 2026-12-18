@@ -11,12 +11,12 @@ Guía para quien despliega y mantiene el servicio. Para qué es y cómo se usa: 
 | **Dónde corre** (servidor o dominio del Politécnico) | El histórico solo crece mientras el servidor esté encendido: debe operar 24/7. |
 | **Dominio y certificado HTTPS** | La página y la API deben servirse por HTTPS. El servidor habla HTTP: el HTTPS lo pone un proxy inverso (sección 3). |
 | **Quién puede ver el histórico** | Está restringido al analista y al administrador. Hay que crear sus contraseñas (sección 3b) **antes** de publicar, o el histórico y `/api/status` quedan cerrados. |
-| **Quién respalda la base** | El histórico no se puede recuperar de WeatherLink: si se pierde el archivo, se pierde para siempre (sección 4). |
-| **Cuenta de WeatherLink** | La mantiene el Responsable de la estación. Para el uso formal, solicitar clave y secreto de la API v2. |
+| **Quién respalda la base** | Si se pierde el archivo de la base, el histórico se pierde: la página embebible de WeatherLink no entrega datos pasados y el relleno con la API v2 (si está configurada) solo revisa los últimos `WEATHERLINK_BACKFILL_DAYS` días, 30 por defecto (secciones 3d y 4). |
+| **Cuenta de WeatherLink** | La mantiene el Responsable de la estación. Para activar el relleno del histórico, solicitar la clave y el secreto de la API v2 (sección 3d). |
 
 ## 2. Opciones para dejarlo corriendo
 
-Siempre: Node.js 22.13+ (o la imagen de Docker), los archivos `package.json`, `server.mjs` e `index.html` (más `scripts/` para el respaldo), y una carpeta con permiso de escritura para la base.
+Siempre: Node.js 22.13+ (o la imagen de Docker), los archivos `package.json`, `package-lock.json`, `server.mjs`, `postgres.mjs`, `weatherlink-api.mjs` e `index.html`, la carpeta `scripts/`, y una carpeta con permiso de escritura para la base. `postgres.mjs` y `weatherlink-api.mjs` son obligatorios aunque no se use PostgreSQL ni la API v2: `server.mjs` los importa al arrancar. Instalación paso a paso en un equipo nuevo y traslado de datos: [DESPLIEGUE.md](DESPLIEGUE.md).
 
 ### Linux (systemd)
 
@@ -40,7 +40,7 @@ La base vive en el volumen `poli-data`. La imagen trae su propia comprobación d
 
 **En un equipo de escritorio** basta `iniciar.cmd` (doble clic): elige un Node compatible, abre el navegador y no cierra la ventana si hay un error. Para un servidor que deba sobrevivir a cierres de sesión y reinicios hay que registrarlo como servicio.
 
-No hay plantilla probada de servicio. Opción habitual: registrar `node.exe server.mjs` como servicio con [NSSM](https://nssm.cc/) (`nssm install PoliClima`), fijando la carpeta de la aplicación y las variables de entorno (`DB_FILE`, `LOG_FILE`…) en su pestaña de entorno, y con reinicio automático ante fallos. Verifique que `node --version` sea 22.13 o superior **para la cuenta que ejecuta el servicio**.
+No hay plantilla probada de servicio. Opción habitual: registrar `node.exe --env-file=.env server.mjs` como servicio con [NSSM](https://nssm.cc/) (`nssm install PoliClima`), fijando la carpeta de la aplicación y con reinicio automático ante fallos. **Sin `--env-file=.env` el servicio no lee el `.env`** y arranca sin contraseñas ni PostgreSQL (`iniciar.cmd` lo agrega solo; un servicio no). Comandos exactos en [DESPLIEGUE.md, sección 3](DESPLIEGUE.md#3-modalidad-b-windows-como-servicio-nssm). Verifique que `node --version` sea 22.13 o superior **para la cuenta que ejecuta el servicio**.
 
 ## 3. HTTPS con un proxy inverso
 
@@ -91,6 +91,27 @@ Muestra la contraseña **una sola vez** y guarda solo su huella en `.env`. (`--c
 - **Monitoreo:** `/healthz` es público y no necesita clave. `/api/status` exige las credenciales del administrador; configure su herramienta de monitoreo con autenticación básica, o use solo `/healthz`.
 - Capa extra opcional: además de la clave, puede limitar `/api/historico` y `/api/status` a la red del Politécnico en Nginx (bloque comentado en [deploy/nginx.conf](../deploy/nginx.conf)).
 
+## 3c. PostgreSQL (base principal) y SQLite (respaldo)
+
+Con `DATABASE_URL` configurado, PostgreSQL es la base principal y SQLite el respaldo local (ver README). Para operarlo:
+
+- **Usuario propio, no superusuario.** La aplicación solo necesita ser dueña de su base (`policlima`). No ponga la clave de `postgres` en `DATABASE_URL`.
+- **Si PostgreSQL cae**, la página y el histórico siguen funcionando desde SQLite (`/api/status` → `degraded`, `database.principal: "sqlite"`), y al volver se copia lo que faltó, sin intervención. Vigile los eventos `pg_unavailable`/`pg_down` (cayó) y `pg_sync` (volvió y cuántas filas copió).
+- **Respaldo de PostgreSQL:** `pg_dump -Fc -U poli_clima policlima > policlima.dump`, programado a diario, además del respaldo de SQLite (sección 4).
+- **Analistas con Power BI/Excel:** cree un usuario de solo lectura (`GRANT SELECT ON ALL TABLES IN SCHEMA public TO lector;`) en vez de compartir el de la aplicación.
+- **Más de un servidor:** varios Poli Clima pueden escribir en la misma base PostgreSQL (las lecturas repetidas se ignoran), pero cada uno tendría su propio respaldo SQLite y su propio control de tasas.
+
+## 3d. API oficial WeatherLink v2 (relleno del histórico)
+
+Con `WEATHERLINK_API_KEY` y `WEATHERLINK_API_SECRET` en `.env`, el servidor recupera del archivo de la estación (registros cada 15 min, suscripción Pro) las lecturas que faltan en los últimos `WEATHERLINK_BACKFILL_DAYS` días: horas con el servidor apagado y lecturas parciales. No se usa para el clima del momento ni para el pronóstico (la API no lo da).
+
+- **Configuración:** además de la clave y el secreto (van juntos; solo letras y números), `WEATHERLINK_STATION_ID` (el `station_id` numérico de la API, 200800 por defecto). Necesita la base SQLite (`DB_ENABLED=true`; si no, log `weatherlink_backfill_disabled`) y salida HTTPS a `api.weatherlink.com`.
+- **Cuándo corre:** 3 s después de arrancar y luego cada `WEATHERLINK_BACKFILL_INTERVAL_MS` (1 h por defecto). Pide por días (bloques de 24 h, UTC) los que tengan algún tramo de más de 20 min sin lectura completa; los días de hace más de 2 días se piden una sola vez y los recientes, como mucho una vez por intervalo. Inserta lo que falta y completa los campos vacíos de lecturas parciales sin pisar lo ya guardado.
+
+- **Secreto:** solo en `.env` (o el `EnvironmentFile`), nunca en el repositorio, en la página, en los logs ni en `/api/status`. Si se filtra: weatherlink.com/account → **Generate v2 Key** (crea un secreto nuevo e invalida el anterior), actualizar `.env` y reiniciar.
+- **Consumo:** el primer relleno de 30 días usa ~30 llamadas; luego ~1–2 por hora. El tope propio es `WEATHERLINK_API_MAX_PER_HOUR` (120/h por defecto; el servidor no acepta más de 1.000), con al menos 1,1 s entre llamadas. `/api/status` → `weatherlinkApi.callsLastHour` muestra el uso real.
+- **Si algo falla**, el relleno se pausa solo (429/5xx) o se desactiva (credenciales rechazadas) y el resto de Poli Clima sigue igual.
+
 ## 4. Respaldo de la base de datos
 
 No copie el archivo `.db` a mano con el servidor encendido: puede quedar corrupto (la base usa modo WAL). Use el script, que hace una copia consistente, comprueba su integridad y rota las antiguas:
@@ -114,7 +135,7 @@ Prográmelo **una vez al día**, y copie la carpeta de respaldos a otro equipo o
 | Qué | Cómo |
 |---|---|
 | ¿Vive el proceso? | `GET /healthz` → 200. Sin límite de tasas; úselo en el monitoreo externo y en el balanceador. |
-| ¿Está sano el servicio? | `GET /api/status` → `ok`, `degraded` o `down` (503). Incluye antigüedad del dato, errores de WeatherLink y estado de la base. |
+| ¿Está sano el servicio? | `GET /api/status` → `ok`, `degraded` (estación sin reportar, WeatherLink fallando con dato guardado, PostgreSQL caído o sensores sin dato), `down` (503, sin ningún dato) o `starting` (aún no llega el primer dato). Incluye antigüedad del dato, sensores sin dato (`station.sensoresSinDato`), errores de WeatherLink, estado de la base y uso de la API v2 (`weatherlinkApi`). |
 | ¿Qué pasó? | Logs: una línea JSON por evento, con un identificador por solicitud (`reqId`). `info`/`debug` salen por stdout; `warn`/`error`/`fatal`, por stderr; `LOG_FILE` los copia a un archivo. |
 
 Eventos que conviene vigilar:
@@ -122,8 +143,16 @@ Eventos que conviene vigilar:
 | Evento (`msg`) | Nivel | Significa |
 |---|---|---|
 | `station_stale` | warn | La estación lleva más de 30 min sin reportar. Revisar la estación, la consola o la conexión. |
+| `weatherlink_api_auth_error` | error | La API v2 rechazó las credenciales (401/403). El relleno queda **desactivado** hasta reiniciar. Revisar `WEATHERLINK_API_KEY` y `WEATHERLINK_API_SECRET`; si alguien regeneró el secreto en weatherlink.com/account, actualizarlo en `.env`. |
+| `weatherlink_api_backoff` | warn | La API pidió esperar (429) o falló (5xx). El relleno se pausa con retroceso creciente (`esperaS`). Si se repite, revisar que nadie más use la misma clave. |
+| `weatherlink_api_error` | warn | Otro fallo al pedir datos a la API (red, respuesta inesperada). Se reintenta en el siguiente ciclo. |
+| `weatherlink_backfill_disabled` | warn | Hay credenciales de la API pero `DB_ENABLED=false`: el relleno necesita la base SQLite. |
+| `weatherlink_backfill` | info | Resumen de un ciclo de relleno: llamadas, filas recuperadas, bloques pendientes y uso del presupuesto. |
+| `station_sensors_missing` | warn | La estación sigue reportando, pero algunos sensores llegan vacíos (`faltan`: p. ej. temperatura, humedad, viento). Suele ser el transmisor de los sensores exteriores (batería, panel solar o señal de radio): avisar al Responsable de la estación. Se guarda y muestra lo que sí llega; la página indica desde cuándo falta. Al resolverse se registra `station_sensors_ok`. |
 | `upstream_error` | error | Falló la consulta a WeatherLink (el motivo va en el mismo log). |
 | `serving_stale` | warn | WeatherLink falla y se está sirviendo el último dato bueno. |
+| `pg_unavailable` / `pg_down` | warn / error | PostgreSQL no responde (al arrancar o en funcionamiento). Se sigue con SQLite; se reintenta cada `PG_RETRY_MS`. |
+| `pg_sync` | info | PostgreSQL quedó conectado; indica cuántas lecturas y pronósticos se le copiaron desde SQLite. |
 | `db_error` | error | Falló una escritura o lectura de la base. La página sigue funcionando, pero se pierde histórico. |
 | `rate_limiter_evicted` | warn | Demasiadas IP distintas: posible abuso. |
 | `auth_failed` | warn | Alguien se identificó mal para entrar a una ruta restringida (IP y ruta; nunca la contraseña). Muchos seguidos desde una IP = intento de adivinar. |
@@ -132,6 +161,12 @@ Eventos que conviene vigilar:
 | `auth_forbidden` | warn | Un usuario válido pidió algo que su rol no permite (p. ej. el analista pidió `/api/status`). |
 | `auth_not_configured` | warn | Se arrancó sin contraseñas: el histórico y `/api/status` están cerrados. Ejecute `npm run crear-clave`. |
 | `config_invalid` / `startup_aborted` | fatal | El servidor no arrancó: el log dice qué variable es inválida. |
+| `server_error` | fatal | El servidor no pudo escuchar (por ejemplo `EADDRINUSE`: el puerto ya está en uso). El proceso se detiene. |
+| `uncaught_exception` | fatal | Error de programación no controlado. El servidor se apaga ordenadamente; el servicio (NSSM, systemd, Docker) lo reinicia. Reportarlo con el `stack` del log. |
+| `unhandled_rejection` | error | Una promesa falló sin que nadie la atendiera. El servidor sigue funcionando; reportarlo con el `stack`. |
+| `unhandled_request_error` | error | Una petición falló por un error inesperado y recibió 500. Reportarlo con su `reqId` y el `stack`. |
+| `client_error` | warn | Un cliente envió una petición HTTP malformada (se le responde 400). Aislado no importa; muchos seguidos desde una IP = posible ataque. |
+| `collector_interval_below_cache` | warn | `COLLECT_INTERVAL_MS` es menor que `CACHE_TTL_MS`: el recolector repetirá la lectura de la memoria. Subir el intervalo. |
 
 ## 6. Cuando algo falla
 
@@ -145,12 +180,13 @@ Eventos que conviene vigilar:
 | La página dice "el acceso al histórico todavía no está configurado" | No se creó ninguna contraseña | `npm run crear-clave -- analista` y reiniciar (sección 3b). |
 | El analista olvidó su contraseña | No se puede recuperar: solo se guarda su huella | `npm run crear-clave -- analista` genera otra y reemplaza la anterior; reiniciar. |
 | Alguien legítimo recibe 429 al entrar | Falló 10 veces seguidas desde su IP | Esperar 5 minutos. Si pasa siempre, revisar `TRUST_PROXY` (todos compartirían IP). |
-| El histórico tiene huecos | El servidor estuvo apagado | El histórico no se puede reconstruir; mantener el servicio 24/7. |
+| La página dice "Los sensores exteriores de la estación (…) no reportan…" | La estación sigue enviando datos, pero sin los de sus sensores exteriores | Avisar al Responsable de la estación (batería, panel solar o señal de radio del transmisor). No es un fallo de Poli Clima. Ver `station_sensors_missing`. |
+| El histórico tiene huecos | El servidor estuvo apagado o la estación envió lecturas parciales | Con la API v2 configurada, el relleno los recupera solo (últimos `WEATHERLINK_BACKFILL_DAYS` días, registros cada 15 min; ver `weatherlink_backfill` en el log). Sin ella no se pueden reconstruir: mantener el servicio 24/7. |
 | `EADDRINUSE`: el puerto 8080 ya está en uso | Poli Clima ya está abierto en otra ventana, o lo usa otro programa | Con `iniciar.cmd`/`npm start` se resuelve solo (abre la copia existente o prueba otro puerto). Con `node server.mjs` directo: cierre la otra copia o cambie `PORT`. Para ver quién lo usa: `netstat -ano \| findstr :8080` y luego `tasklist /FI "PID eq <número>"`. |
 | Cambié `index.html` y no se nota | La página se lee una sola vez al arrancar | Reiniciar el servicio. |
 
 ## 7. Cuándo crecer
 
-- **API oficial WeatherLink v2:** al pasar a producción formal. Requiere clave y secreto de la cuenta del Politécnico y respetar sus límites; con suscripción Pro también permite recuperar datos pasados.
-- **PostgreSQL:** si varias personas o sistemas deben consultar la base a la vez desde otros equipos.
+- **API oficial WeatherLink v2:** ya se usa, si se configura, para rellenar huecos del histórico (sección 3d). El clima del momento y el pronóstico siguen saliendo de la página embebible de la estación.
+- **PostgreSQL:** ya soportado como base principal (sección 3c).
 - **Varias instancias del servidor:** hoy el control de tasas es por proceso (en memoria); con varias réplicas cada una lleva su propia cuenta.

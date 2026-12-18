@@ -26,6 +26,10 @@ _Avoid_: timestamp, hora de actualización
 Situación en la que la última lectura tiene más de 30 minutos de antigüedad. La página debe advertirlo en lugar de mostrar la lectura como actual.
 _Avoid_: caída, offline, dato viejo
 
+**Lectura parcial**:
+Una lectura en la que la estación sí reportó, pero uno o más sensores exteriores llegaron vacíos. La página dice cuáles no reportan y desde cuándo y, si falta la temperatura, muestra la última medida; el histórico la guarda con esos campos vacíos y el relleno puede completarlos.
+_Avoid_: lectura incompleta, dato faltante
+
 **Lectura guardada**:
 La última lectura conocida que la página muestra cuando no puede consultar nada. Siempre se rotula como guardada, nunca como actual.
 _Avoid_: caché, respaldo
@@ -66,6 +70,18 @@ _Avoid_: scraper, cron, tarea programada
 **Histórico**:
 Todas las lecturas y versiones del pronóstico guardadas desde el día en que se activó el recolector. No incluye nada anterior: la estación solo entrega el momento actual. Solo lo ven el analista de datos y el administrador técnico.
 _Avoid_: archivo, log, registro
+
+**Base principal**:
+Donde vive el histórico de referencia: PostgreSQL cuando está configurado.
+_Avoid_: base central, servidor de datos
+
+**Respaldo local**:
+La copia en SQLite que el servidor guarda siempre junto a la base principal. Sirve el histórico mientras la principal no responde y le devuelve lo que faltó cuando vuelve.
+_Avoid_: caché, réplica, backup (el backup es la copia programada con el script de respaldo)
+
+**Relleno**:
+La recuperación, desde el archivo de la estación en WeatherLink (API oficial), de las lecturas que el recolector no alcanzó a guardar o guardó incompletas.
+_Avoid_: backfill, sincronización (esa es la copia de SQLite a PostgreSQL)
 
 **Día (de Bogotá)**:
 El día de calendario en hora de Colombia (UTC−5, sin horario de verano). Los rangos que se piden al histórico se interpretan así.

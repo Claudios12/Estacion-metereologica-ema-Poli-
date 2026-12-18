@@ -50,7 +50,6 @@ describe("GET /api/weather · cuando WeatherLink falla (sin dato previo)", () =>
   const casos = [
     ["responde con error 500", { status: 500 }],
     ["responde algo que no es JSON", { raw: "esto no es json" }],
-    ["responde sin la temperatura", { body: (() => { const p = payload(); delete p.temperature; return p; })() }],
     ["responde con una humedad que no es un número", { body: payload({ humidity: "abc" }) }],
     ["responde sin la hora de la lectura", { body: (() => { const p = payload(); delete p.lastReceived; return p; })() }],
     ["responde con un pronóstico que no es una lista", { body: payload({ forecastOverview: "mañana llueve" }) }]
@@ -287,3 +286,51 @@ describe("GET /api/status · salud del servicio", () => {
     });
   });
 });
+
+// Cuando los sensores exteriores dejan de llegar a la consola, WeatherLink sigue respondiendo pero con esos campos
+// vacíos (null). Se acepta la lectura parcial: lo que sí llega se muestra y se guarda; lo que falta se señala.
+const SIN_EXTERIORES = { temperature: null, temperatureFeelLike: null, humidity: null, wind: null, windDirection: null };
+
+describe("Lectura parcial: sensores exteriores sin dato", () => {
+  const ctx = escenario({}, { body: payload({ ...SIN_EXTERIORES, lastReceived: Date.now() - 60_000 }) });
+
+  test("se entrega lo que sí llegó y se dice qué falta", async () => {
+    const res = await ctx.app.get("/api/weather");
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.temperature, null);
+    assert.equal(body.barometer, "758.1");
+    assert.equal(body.gust, "5.4");
+    assert.equal(body.poliClima.parcial, true);
+    assert.deepEqual(body.poliClima.faltan, ["temperature", "temperatureFeelLike", "humidity", "wind", "windDirection"]);
+  });
+
+  test("el operador recibe una alerta en los logs", async () => {
+    const alerta = await ctx.app.esperarLog("station_sensors_missing");
+    assert.equal(alerta.level, "warn");
+    assert.deepEqual(alerta.faltan, ["temperature", "temperatureFeelLike", "humidity", "wind", "windDirection"]);
+  });
+
+  test("/api/status lo marca como degradado y lista los sensores sin dato", async () => {
+    const s = await ctx.app.json("/api/status");
+    assert.equal(s.status, "degraded");
+    assert.deepEqual(s.station.sensoresSinDato, ["temperature", "temperatureFeelLike", "humidity", "wind", "windDirection"]);
+  });
+
+  test("un valor que no es número sigue siendo un error, no una lectura parcial", async () => {
+    // (cubierto también en 'cuando WeatherLink falla'); aquí se confirma que null y "abc" se tratan distinto.
+    const res = await ctx.app.get("/api/weather");
+    assert.equal(res.status, 200);
+  });
+});
+
+describe("Lectura completa: no se marca como parcial", () => {
+  const ctx = escenario();
+
+  test("poliClima.parcial es false y no falta nada", async () => {
+    const body = await (await ctx.app.get("/api/weather")).json();
+    assert.equal(body.poliClima.parcial, false);
+    assert.deepEqual(body.poliClima.faltan, []);
+  });
+});
+

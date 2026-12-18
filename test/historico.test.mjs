@@ -38,7 +38,7 @@ describe("El recolector guarda lo que la estación reporta", () => {
         humedad_pct: 76.4,
         viento_kmh: 6.5, rafaga_kmh: 19.4, viento_dir_grados: 172,
         presion_mmhg: 758.1, tendencia_presion: "Falling Slowly",
-        lluvia_dia_mm: 0, lluvia_temporada_mm: 929
+        lluvia_dia_mm: 0, lluvia_temporada_mm: 929, fuente: "embebible"
       });
     });
   });
@@ -224,3 +224,47 @@ describe("GET /api/historico · base de datos desactivada", () => {
     assert.equal(res.status, 503);
   });
 });
+
+describe("Lectura parcial: se guarda lo que llegó y se recuerda la última completa", () => {
+  let wl, tmp;
+  before(async () => { wl = await fakeWeatherLink(); tmp = carpetaTemporal(); });
+  after(async () => { await wl.close(); tmp.limpiar(); });
+
+  test("primero una lectura completa (00:21)", async () => {
+    await sesion(wl, tmp.dbFile, async () => {});
+  });
+
+  test("luego una parcial (00:26): se guarda con vacíos donde no llegó dato", async () => {
+    wl.estado.body = payload({ lastReceived: LECTURA_FIJA + 5 * MIN, temperature: null, temperatureFeelLike: null, humidity: null, wind: null, windDirection: null });
+    await sesion(wl, tmp.dbFile, async (app) => {
+      const { datos } = await lecturas(app);
+      assert.equal(datos.length, 2);
+      const parcial = datos[1];
+      assert.equal(parcial.hora_bogota, "2026-11-10 00:26:00");
+      assert.equal(parcial.temperatura_c, null);
+      assert.equal(parcial.humedad_pct, null);
+      assert.equal(parcial.viento_kmh, null);
+      assert.equal(parcial.presion_mmhg, 758.1);
+      assert.equal(parcial.rafaga_kmh, 19.4);
+    });
+  });
+
+  test("/api/weather trae la última lectura completa guardada para mostrarla mientras falte", async () => {
+    await sesion(wl, tmp.dbFile, async (app) => {
+      const body = await (await app.get("/api/weather")).json();
+      assert.equal(body.poliClima.parcial, true);
+      assert.deepEqual(body.poliClima.ultimaCompleta, {
+        recibidoEn: "2026-11-10T05:21:00.000Z",
+        temperature: 10.8, temperatureFeelLike: 10.7, humidity: 76.4, wind: 1.8, windDirection: 172
+      });
+    });
+  });
+
+  test("en el CSV los datos que faltan quedan como celdas vacías", async () => {
+    await sesion(wl, tmp.dbFile, async (app) => {
+      const csv = await (await app.get(`/api/historico?tipo=lecturas&${DIA}`)).text();
+      assert.ok(csv.includes("2026-11-10 00:26:00,,,10.9,10.7,,,19.4,,758.1,Falling Slowly,0,929"), csv);
+    });
+  });
+});
+

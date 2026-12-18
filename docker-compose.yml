@@ -9,6 +9,8 @@ services:
     environment:
       TRUST_PROXY: "false"
       LOG_LEVEL: info
+      # Base principal (opcional). Sin ella usa solo SQLite. SQLite sigue en /data como respaldo.
+      # DATABASE_URL: postgresql://poli_clima:CLAVE@servidor-postgres:5432/policlima
       # COLLECT_INTERVAL_MS: 300000
     volumes:
       - poli-data:/data

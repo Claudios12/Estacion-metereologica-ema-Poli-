@@ -26,7 +26,17 @@ const invalidos = [
   ["ADMIN_USER", "con espacio"],
   ["AUTH_FAIL_MAX", "0"],
   ["AUTH_FAIL_WINDOW_MS", "10"],
-  ["SESSION_TTL_MS", "5"]                                         // mínimo 1000 (1 s)
+  ["SESSION_TTL_MS", "5"],                                        // mínimo 1000 (1 s)
+  ["DATABASE_URL", "mysql://usuario:clave@localhost/base"],      // solo PostgreSQL
+  ["DATABASE_URL", "no es una url"],
+  ["PG_RETRY_MS", "5"],                                           // mínimo 1000 (1 s)
+  ["WEATHERLINK_API_KEY", "clavePruebaPoliClima0000000000AA"],    // sin su secreto: deben ir juntas
+  ["WEATHERLINK_API_SECRET", "con espacios no vale"],
+  ["WEATHERLINK_API_BASE_URL", "http://example.com/v2"],         // http solo hacia localhost
+  ["WEATHERLINK_API_MAX_PER_HOUR", "0"],
+  ["WEATHERLINK_API_MAX_PER_HOUR", "5000"],                      // nunca por encima del límite de la API
+  ["WEATHERLINK_BACKFILL_DAYS", "0"],
+  ["WEATHERLINK_BACKFILL_INTERVAL_MS", "10"]
 ];
 
 describe("Configuración inválida", () => {

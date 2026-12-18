@@ -1,0 +1,95 @@
+{
+  "_nota": "Recorte de una respuesta real de GET /v2/historic (17-nov-2026). Solo los campos que usa Poli Clima; sin el registro de diagnostico de la consola (trae direcciones IP). Los ts los reescribe la API falsa de las pruebas.",
+  "exterior": {
+    "sensor_type": 43,
+    "data_structure_type": 24,
+    "data": [
+      {
+        "ts": 1794927600,
+        "arch_int": 900,
+        "temp_last": 62.3,
+        "temp_avg": 62.2,
+        "hum_last": 71.5,
+        "thw_index_last": 61.8,
+        "wind_speed_avg": 1.67,
+        "wind_speed_hi": 4,
+        "wind_dir_of_prevail": 45,
+        "wind_speed_hi_dir": 22,
+        "rainfall_mm": 0,
+        "reception": 52
+      },
+      {
+        "ts": 1794928500,
+        "arch_int": 900,
+        "temp_last": 63.2,
+        "temp_avg": 62.7,
+        "hum_last": 69.1,
+        "thw_index_last": 62.7,
+        "wind_speed_avg": 1.54,
+        "wind_speed_hi": 4,
+        "wind_dir_of_prevail": 22,
+        "wind_speed_hi_dir": 40,
+        "rainfall_mm": 0,
+        "reception": 61
+      },
+      {
+        "ts": 1794929400,
+        "arch_int": 900,
+        "temp_last": 66.7,
+        "temp_avg": 65.1,
+        "hum_last": 63.8,
+        "thw_index_last": 66.3,
+        "wind_speed_avg": 0.96,
+        "wind_speed_hi": 2.75,
+        "wind_dir_of_prevail": 45,
+        "wind_speed_hi_dir": 54,
+        "rainfall_mm": 0,
+        "reception": 59
+      },
+      {
+        "ts": 1794935700,
+        "arch_int": 900,
+        "temp_last": null,
+        "temp_avg": null,
+        "hum_last": null,
+        "thw_index_last": null,
+        "wind_speed_avg": null,
+        "wind_speed_hi": null,
+        "wind_dir_of_prevail": null,
+        "wind_speed_hi_dir": null,
+        "rainfall_mm": 0,
+        "reception": 0
+      }
+    ]
+  },
+  "barometro": {
+    "sensor_type": 242,
+    "data_structure_type": 20,
+    "data": [
+      {
+        "ts": 1794927600,
+        "arch_int": 900,
+        "bar_sea_level": 29.765,
+        "bar_absolute": 21.788
+      },
+      {
+        "ts": 1794928500,
+        "arch_int": 900,
+        "bar_sea_level": 29.757,
+        "bar_absolute": 21.782
+      },
+      {
+        "ts": 1794929400,
+        "arch_int": 900,
+        "bar_sea_level": 29.752,
+        "bar_absolute": 21.778
+      },
+      {
+        "ts": 1794935700,
+        "arch_int": 900,
+        "bar_sea_level": 29.702,
+        "bar_absolute": 21.739
+      }
+    ]
+  }
+}

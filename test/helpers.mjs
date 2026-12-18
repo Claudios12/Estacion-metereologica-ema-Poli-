@@ -182,3 +182,63 @@ export const dormir = (ms) => new Promise((ok) => setTimeout(ok, ms));
 export function entorno(wl, extra = {}) {
   return { WEATHERLINK_BASE_URL: wl.url, DB_ENABLED: "false", ...extra };
 }
+
+// ---------------------------------------------------------------------------------------------
+// API oficial WeatherLink v2 falsa (solo /historic), para probar el relleno sin gastar llamadas reales.
+// Devuelve los registros del fixture (recorte de una respuesta real) con los `ts` reescritos dentro del rango pedido:
+// el registro i queda en inicio + (i + 1) × 15 min. Anota cada llamada y si trajo bien las credenciales.
+// ---------------------------------------------------------------------------------------------
+
+export const WL_API_KEY = "clavePruebaPoliClima0000000000AA";
+export const WL_API_SECRET = "secretoPruebaPoliClima000000ZZ99";
+export const WL_STATION = 200800;
+
+export async function fakeWeatherLinkApi(inicial = {}) {
+  const { readFileSync } = await import("node:fs");
+  const fixture = JSON.parse(readFileSync(join(root, "test", "fixtures", "weatherlink-historic.json"), "utf8"));
+  const estado = { status: 200, hits: 0, rangos: [], violaciones: [], ...inicial };
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname !== `/v2/historic/${WL_STATION}`) { res.writeHead(404); return res.end(); }
+    estado.hits += 1;
+    if (url.searchParams.get("api-key") !== WL_API_KEY) { estado.violaciones.push("api-key ausente o distinta en la URL"); }
+    if (req.headers["x-api-secret"] !== WL_API_SECRET) { estado.violaciones.push("X-Api-Secret ausente o distinto"); }
+    if (url.searchParams.has("api-secret") || url.search.includes(WL_API_SECRET)) { estado.violaciones.push("el secreto viajó en la URL"); }
+    const inicio = Number(url.searchParams.get("start-timestamp"));
+    const fin = Number(url.searchParams.get("end-timestamp"));
+    estado.rangos.push([inicio, fin]);
+    if (fin - inicio > 86_400) { estado.violaciones.push("rango mayor a 24 h"); }
+    if (estado.status !== 200) {
+      res.writeHead(estado.status, { "Content-Type": "application/json" });
+      return res.end(JSON.stringify({ code: estado.status, message: "error simulado" }));
+    }
+    const reescribir = (lista) => lista.map((r, i) => ({ ...r, ts: inicio + (i + 1) * 900 })).filter((r) => r.ts <= fin);
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      station_id: WL_STATION,
+      sensors: [
+        { lsid: 1, ...fixture.exterior, data: reescribir(fixture.exterior.data) },
+        { lsid: 2, ...fixture.barometro, data: reescribir(fixture.barometro.data) }
+      ]
+    }));
+  });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  return {
+    url: `http://127.0.0.1:${server.address().port}/v2`,
+    estado,
+    close: () => new Promise((ok) => { server.closeAllConnections?.(); server.close(ok); })
+  };
+}
+
+/** Entorno para que el servidor use la API v2 falsa. */
+export function entornoApi(api, extra = {}) {
+  return {
+    WEATHERLINK_API_KEY: WL_API_KEY,
+    WEATHERLINK_API_SECRET: WL_API_SECRET,
+    WEATHERLINK_API_BASE_URL: api.url,
+    WEATHERLINK_STATION_ID: String(WL_STATION),
+    WEATHERLINK_BACKFILL_DAYS: "1",
+    WEATHERLINK_BACKFILL_INTERVAL_MS: "1000",
+    ...extra
+  };
+}

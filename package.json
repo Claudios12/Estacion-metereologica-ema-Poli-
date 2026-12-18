@@ -15,5 +15,8 @@
     "test": "node --test \"test/*.test.mjs\"",
     "backup": "node scripts/backup.mjs",
     "crear-clave": "node scripts/crear-clave.mjs"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
   }
 }
